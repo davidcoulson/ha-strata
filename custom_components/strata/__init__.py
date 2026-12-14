@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -13,7 +14,7 @@ from typing import Any
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_PORT, Platform
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import Event, HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -36,23 +37,6 @@ PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR]
 
 
 _CODE_VERSION = json.loads((Path(__file__).parent / "manifest.json").read_text())["version"]
-
-
-def _clear_marketplace_restart(hass: HomeAssistant) -> None:
-    """Drop Marketplace's "restart to finish the update" repairs for Strata.
-
-    Marketplace cannot see reload_code, so they would stay until a restart. Called from
-    entry setup, it uses the new code's version even when the old handler did the reload;
-    a repair for any other version still waits.
-    """
-    for (domain, issue_id), issue in list(ir.async_get(hass).issues.items()):
-        if (
-            domain == "marketplace"
-            and issue_id.startswith("restart_required_")
-            and issue.issue_domain == DOMAIN
-            and issue_id.rsplit("/", 1)[-1].removeprefix("v") == _CODE_VERSION
-        ):
-            ir.async_delete_issue(hass, domain, issue_id)
 
 
 def _import_code(package: str) -> None:
@@ -112,6 +96,86 @@ def _restore_code(
     # import <domain>` reads that attribute, not sys.modules.
     parent, _, child = package.rpartition(".")
     setattr(sys.modules[parent], child, sys.modules[package])
+
+
+_DATA = f"{DOMAIN}_hot_reload"  # our own hass.data key, so the integration's stays untouched
+
+
+def _code_signature() -> str | None:
+    """sha256 of the package's .py files and the manifest's requirements (blocking)."""
+    root = Path(__file__).parent
+    try:
+        digest = hashlib.sha256()
+        for path in sorted(p for p in root.rglob("*.py") if "__pycache__" not in p.parts):
+            digest.update(str(path.relative_to(root)).encode())
+            digest.update(path.read_bytes())
+        manifest = json.loads((root / "manifest.json").read_text())
+        # New requirements are installed only when an integration first loads: that needs a restart.
+        digest.update(json.dumps(manifest.get("requirements", [])).encode())
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+# The code this import is. Home Assistant imports integrations in an executor, so reading the
+# files here does not block the event loop; reload_code imports a fresh copy, hashed again.
+_RUNNING_CODE: str | None = _code_signature()
+
+
+def _clear_restart_repairs(hass: HomeAssistant, *, any_version: bool = False) -> None:
+    """Drop the Marketplace's "Restart required" repairs for this integration.
+
+    Without ``any_version``, only the repair for the version that is running: a repair for an
+    update downloaded after this code was imported still waits for a reload.
+    """
+    for (domain, issue_id), issue in list(ir.async_get(hass).issues.items()):
+        if (
+            domain == "marketplace"
+            and issue_id.startswith("restart_required_")
+            and issue.issue_domain == DOMAIN
+            and (any_version or issue_id.rsplit("/", 1)[-1].removeprefix("v") == _CODE_VERSION)
+        ):
+            ir.async_delete_issue(hass, domain, issue_id)
+
+
+async def _async_clear_if_same_code(hass: HomeAssistant) -> None:
+    """If the Python on disk is the code running, the update changed nothing to restart for."""
+    if _RUNNING_CODE is None or await hass.async_add_executor_job(_code_signature) != _RUNNING_CODE:
+        return
+    _clear_restart_repairs(hass, any_version=True)
+
+
+async def _async_setup_entry_done(hass: HomeAssistant) -> None:
+    """Call at the end of a successful async_setup_entry: clear the repairs, keep listening."""
+    data = hass.data.setdefault(_DATA, {})
+    if "unsub" not in data:  # one listener for the integration, however many entries
+
+        async def _on_issue(event: Event) -> None:
+            if (
+                event.data.get("action") in ("create", "update")
+                and event.data.get("domain") == "marketplace"
+                and str(event.data.get("issue_id", "")).startswith("restart_required_")
+            ):
+                await _async_clear_if_same_code(hass)
+
+        # Listen before the sweep below, so a repair raised in between is not missed.
+        data["unsub"] = hass.bus.async_listen(ir.EVENT_REPAIRS_ISSUE_REGISTRY_UPDATED, _on_issue)
+    _clear_restart_repairs(hass)
+    await _async_clear_if_same_code(hass)
+
+
+def _unload_entry_done(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Call after a successful async_unload_entry: the last entry stops the listener."""
+    if not any(
+        e is not entry and e.state is ConfigEntryState.LOADED
+        for e in hass.config_entries.async_entries(DOMAIN)
+    ):
+        _stop_listening(hass)
+
+
+def _stop_listening(hass: HomeAssistant) -> None:
+    if unsub := hass.data.get(_DATA, {}).pop("unsub", None):
+        unsub()
 
 
 # Plain hass.data keys, so they outlive the module swap.
@@ -206,11 +270,17 @@ def _register_reload_code(hass: HomeAssistant) -> None:
             down = await _async_set_up(unloaded)
             note = f"; {down} did not set up again either" if down else ""
             raise HomeAssistantError(f"{err}{note}; restart Home Assistant") from err
+        _stop_listening(hass)  # in case async_unload_entry does not call _unload_entry_done
         previous = _forget_code(hass, __name__, DOMAIN)
         # Importing config_flow registers the new flow class; a rollback puts this one back.
         old_flow = config_entries.HANDLERS.get(DOMAIN)
         try:
             await hass.async_add_import_executor_job(_import_code, __name__)
+            for entry in entries:
+                # Looked up again: the entry may have been removed or set up meanwhile.
+                current = hass.config_entries.async_get_entry(entry.entry_id)
+                if current is not None and current.state is ConfigEntryState.NOT_LOADED:
+                    await hass.config_entries.async_setup(entry.entry_id)
         except Exception as err:
             await _async_roll_back(previous, old_flow)
             # This handler stays registered, so the action works again once the code is fixed.
@@ -218,8 +288,9 @@ def _register_reload_code(hass: HomeAssistant) -> None:
                 f"{DOMAIN}'s new code did not load ({err}), so the previous code is running "
                 f"again. Fix it and call {DOMAIN}.reload_code again"
             ) from err
-        for entry in entries:
-            await hass.config_entries.async_setup(entry.entry_id)
+        entries = [
+            e for e in entries if hass.config_entries.async_get_entry(e.entry_id)
+        ]  # not removed
         # A setup error is the new code's fault; a retry (the device is offline) is not.
         if broken := [e.title for e in entries if e.state is ConfigEntryState.SETUP_ERROR]:
             await _async_roll_back(previous, old_flow)
@@ -305,6 +376,7 @@ def _register_reload_code(hass: HomeAssistant) -> None:
                 f"previous code was not put back and the new code is still running{note}; "
                 "restart Home Assistant"
             )
+        _stop_listening(hass)
         _restore_code(hass, __name__, DOMAIN, previous)
         if old_flow is None:
             config_entries.HANDLERS.pop(DOMAIN, None)
@@ -343,7 +415,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: StrataConfigEntry) -> bo
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
-    _clear_marketplace_restart(hass)
+    await _async_setup_entry_done(hass)
     return True
 
 
@@ -354,4 +426,6 @@ async def _async_update_listener(hass: HomeAssistant, entry: StrataConfigEntry) 
 
 async def async_unload_entry(hass: HomeAssistant, entry: StrataConfigEntry) -> bool:
     """Unload a config entry."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        _unload_entry_done(hass, entry)
+    return unload_ok
