@@ -39,8 +39,9 @@ async def _validate(hass, host: str, port: int, ssl: bool, verify: bool, key: st
         key,
     )
     health = await client.health()
-    if not isinstance(health, dict) or health.get("service") != "strata":
-        raise StrataConnectionError("Not a Strata server")
+    # Lapilli and other Basalt-based servers report "basalt" and serve the same API.
+    if not isinstance(health, dict) or health.get("service") not in ("strata", "basalt"):
+        raise StrataConnectionError("Not a Strata or Basalt server")
     # /health is unauthenticated, so confirm the key against a protected endpoint.
     await client.status()
 

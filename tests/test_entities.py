@@ -35,6 +35,15 @@ EXPECTED = {
         "gpu_temperature": ("34", "temperature"),
         "gpu_utilization": ("7", None),
         "gpu_memory_used": ("21141.0", "data_size"),
+        "engine_state": ("idle", "enum"),
+        "server_cpu_usage": ("12.5", None),
+        "server_ram_used": ("32", "data_size"),
+        "gpu_0_power": ("55.9", "power"),
+        "gpu_0_utilization": ("7", None),
+        "gpu_0_temperature": ("34", "temperature"),
+        "gpu_0_memory_used": ("8", "data_size"),
+        "gpu_1_power": ("57.4", "power"),
+        "gpu_1_temperature": ("41", "temperature"),
     },
 }
 
@@ -52,7 +61,7 @@ async def test_all_entities(hass: HomeAssistant, aioclient_mock, entry) -> None:
             assert state is not None, suffix
             assert state.state.startswith(value) or state.state == value, suffix
             assert state.attributes.get("device_class") == dclass, suffix
-    assert len(ent_reg.entities) == 18
+    assert len(ent_reg.entities) == 32  # incl. disabled RAM and card memory totals
     assert ent_reg.async_get(f"binary_sensor.{P}server_reachable").unique_id == (
         "10.0.0.5:8095_reachable"
     )

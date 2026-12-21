@@ -21,7 +21,7 @@
       }
     },
     "error": {
-      "cannot_connect": "Failed to connect to the Strata server",
+      "cannot_connect": "Failed to connect to a Strata or Basalt server",
       "invalid_host": "Enter a host name or IP address only, without http:// or a path",
       "invalid_auth": "The API key was rejected",
       "unknown": "Unexpected error"
@@ -98,6 +98,41 @@
       },
       "gpu_memory_used": {
         "name": "GPU memory used"
+      },
+      "engine_state": {
+        "name": "Engine state",
+        "state": {
+          "idle": "Idle",
+          "reading": "Reading",
+          "generating": "Generating",
+          "loading": "Loading",
+          "asleep": "Asleep",
+          "unloaded": "Unloaded"
+        }
+      },
+      "cpu_usage": {
+        "name": "Server CPU usage"
+      },
+      "ram_used": {
+        "name": "Server RAM used"
+      },
+      "ram_total": {
+        "name": "Server RAM total"
+      },
+      "card_power": {
+        "name": "GPU {index} power"
+      },
+      "card_utilization": {
+        "name": "GPU {index} utilization"
+      },
+      "card_temperature": {
+        "name": "GPU {index} temperature"
+      },
+      "card_memory_used": {
+        "name": "GPU {index} memory used"
+      },
+      "card_memory_total": {
+        "name": "GPU {index} memory total"
       }
     }
   },

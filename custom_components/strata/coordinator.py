@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -25,6 +25,21 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 type StrataConfigEntry = ConfigEntry[StrataCoordinator]
+
+ENGINE_STATES = ("idle", "reading", "generating", "loading", "asleep", "unloaded")
+MAX_GPUS = 64  # more is a malformed payload
+
+
+@dataclass(slots=True, frozen=True)
+class GpuData:
+    """One card from /metrics hardware.gpus (Basalt/Lapilli). None when unknown."""
+
+    index: int
+    power: float | None = None
+    utilization: float | None = None
+    temperature: float | None = None
+    memory_used: float | None = None
+    memory_total: float | None = None
 
 
 @dataclass(slots=True)
@@ -49,6 +64,15 @@ class StrataData:
     gpu_temperature: float | None = None
     gpu_utilization: float | None = None
     gpu_memory_used: float | None = None
+    engine_state: str | None = None
+    cpu_usage: float | None = None
+    ram_used: float | None = None
+    ram_total: float | None = None
+    gpus: tuple[GpuData, ...] = field(default_factory=tuple)
+
+    def gpu(self, index: int) -> GpuData | None:
+        """Return the card with this index, if the server reported it."""
+        return next((g for g in self.gpus if g.index == index), None)
 
 
 def _dig(data: Any, *keys: str) -> Any:
@@ -115,6 +139,36 @@ def _total(values: Any) -> int | float | None:
     return sum(counts) if counts else None
 
 
+def _percent(value: Any) -> int | float | None:
+    """Return a count that is a valid percentage, else None."""
+    number = _count(value)
+    return number if number is not None and number <= 100 else None
+
+
+def _parse_gpus(metrics: Any) -> tuple[GpuData, ...]:
+    """Read the per-card list, skipping malformed and duplicate entries."""
+    cards = _dig(metrics, "hardware", "gpus")
+    if not isinstance(cards, list):
+        return ()
+    gpus: dict[int, GpuData] = {}
+    for card in cards[:MAX_GPUS]:
+        index = _dig(card, "index")
+        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < MAX_GPUS:
+            continue
+        gpus.setdefault(
+            index,
+            GpuData(
+                index=index,
+                power=_count(card.get("power")),
+                utilization=_percent(card.get("util")),
+                temperature=_num(card.get("temp")),
+                memory_used=_count(card.get("mem_used")),
+                memory_total=_count(card.get("mem_total")),
+            ),
+        )
+    return tuple(gpus.values())
+
+
 def parse_data(status: dict[str, Any], slots: Any, metrics: Any) -> StrataData:
     """Build a StrataData from the raw endpoint payloads.
 
@@ -163,6 +217,11 @@ def parse_data(status: dict[str, Any], slots: Any, metrics: Any) -> StrataData:
         gpu_temperature=_num(_dig(status, "machine", "gpu", "temp_c")),
         gpu_utilization=_count(_dig(status, "machine", "gpu", "util_pct")),
         gpu_memory_used=_count(_dig(status, "machine", "gpu", "used_mib")),
+        engine_state=state if (state := _dig(metrics, "live", "state")) in ENGINE_STATES else None,
+        cpu_usage=_percent(_dig(metrics, "hardware", "cpu")),
+        ram_used=_count(_dig(metrics, "hardware", "ram_used")),
+        ram_total=_count(_dig(metrics, "hardware", "ram_total")),
+        gpus=_parse_gpus(metrics),
     )
 
 

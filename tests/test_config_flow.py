@@ -48,6 +48,17 @@ async def test_cannot_connect(hass: HomeAssistant, aioclient_mock) -> None:
     assert result["errors"] == {"base": "cannot_connect"}
 
 
+async def test_basalt_server_accepted(hass: HomeAssistant, aioclient_mock) -> None:
+    mock_server(aioclient_mock)
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{BASE}/health", json={"status": "ok", "service": "basalt"})
+    mock_server(aioclient_mock)
+    result = await _start(hass)
+    with patch("custom_components.strata.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], USER_INPUT)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
 async def test_not_strata(hass: HomeAssistant, aioclient_mock) -> None:
     aioclient_mock.get(f"{BASE}/health", json={"status": "ok"})
     result = await hass.config_entries.flow.async_configure(
