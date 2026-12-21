@@ -32,7 +32,28 @@ STATUS = {
     "machine": {"gpu": {"temp_c": 34, "util_pct": 7, "used_mib": 21141.0}},
 }
 SLOTS = [{"id": 0, "n_ctx": 131072, "is_processing": False, "n_prompt_tokens": 6103}]
-METRICS = {"engine": {"kv": "int8", "version": "0.1.45"}, "live": {"state": "idle", "queued": 0}}
+GIB = 2**30
+GPU0 = {
+    "index": 0,
+    "util": 7,
+    "mem_used": 8 * GIB,
+    "mem_total": 16 * GIB,
+    "temp": 34,
+    "power": 55.9,
+}
+GPU1 = {
+    "index": 1,
+    "util": 0,
+    "mem_used": 9 * GIB,
+    "mem_total": 16 * GIB,
+    "temp": 41,
+    "power": 57.4,
+}
+METRICS = {
+    "engine": {"kv": "int8", "version": "0.1.45"},
+    "live": {"state": "idle", "queued": 0},
+    "hardware": {"cpu": 12.5, "ram_used": 32 * GIB, "ram_total": 256 * GIB, "gpus": [GPU0, GPU1]},
+}
 
 
 @pytest.fixture(autouse=True)

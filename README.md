@@ -2,7 +2,8 @@
 
 A custom integration that monitors a [Strata](https://github.com/Niko1221/Strata) local LLM
 server: whether it is up, which model is loaded, whether it is busy, and how fast it is
-running. Read-only: it only issues `GET` requests.
+running. It also works with [Lapilli](https://github.com/chris83-dev/lapilli-v100) and other
+servers built on Basalt, which serve the same API. Read-only: it only issues `GET` requests.
 
 ## Install with HACS
 
@@ -41,9 +42,16 @@ Sensors: **Model**, **Context size**\*, **KV cache type**\*, **Engine version**\
 **Started**\*, **Prompt tokens in slot**, **Queued requests**, **Requests served**\*,
 **Generation speed** (tok/s, last request), **Prompt processing speed** (tok/s, last request),
 **Prompt cache hit ratio** (last request), **Draft acceptance**\* (speculative decoding, last
-request), **GPU temperature**\*, **GPU utilization**\*, **GPU memory used**\*.
+request), **GPU temperature**\*, **GPU utilization**\*, **GPU memory used**\* (first card),
+**Engine state** (idle, reading, generating, loading, asleep, unloaded), **Server CPU
+usage**\*, **Server RAM used**\*, **Server RAM total**\*†.
 
-\* diagnostic entity category.
+Per card, when the server reports `hardware.gpus` in `/metrics` (Lapilli and Basalt do):
+**GPU *n* power**, **GPU *n* utilization**, **GPU *n* temperature**, **GPU *n* memory used**,
+**GPU *n* memory total**\*†. A card's sensors are added the first time the server reports it,
+and show as unavailable while it no longer does.
+
+\* diagnostic entity category. † disabled by default.
 
 Data comes from `/v1/status`, `/slots` and `/metrics`. Fields the server does not report
 show as unknown.

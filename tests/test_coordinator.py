@@ -12,9 +12,9 @@ from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
-from custom_components.strata.coordinator import _ratio, parse_data
+from custom_components.strata.coordinator import GpuData, _ratio, parse_data
 
-from .conftest import BASE, SLOTS, STATUS, mock_server
+from .conftest import BASE, GPU0, GPU1, METRICS, SLOTS, STATUS, mock_server
 
 
 async def _setup(hass, entry):
@@ -313,3 +313,75 @@ def test_base_url_brackets_ipv6() -> None:
 
     assert build_base_url("::1", 8095, False) == "http://[::1]:8095"
     assert build_base_url("[::1]", 8095, True) == "https://[::1]:8095"
+
+
+def test_parse_gpus_and_system() -> None:
+    data = parse_data(STATUS, SLOTS, METRICS)
+    assert data.gpus == (
+        GpuData(
+            index=0,
+            power=55.9,
+            utilization=7,
+            temperature=34,
+            memory_used=8 * 2**30,
+            memory_total=16 * 2**30,
+        ),
+        GpuData(
+            index=1,
+            power=57.4,
+            utilization=0,
+            temperature=41,
+            memory_used=9 * 2**30,
+            memory_total=16 * 2**30,
+        ),
+    )
+    assert data.gpu(1).temperature == 41 and data.gpu(5) is None
+    assert (data.engine_state, data.cpu_usage) == ("idle", 12.5)
+
+
+def test_parse_malformed_gpus_and_system() -> None:
+    cards = [
+        "x",
+        {"util": 5},
+        {"index": True},
+        {"index": -1},
+        {"index": 64},
+        {"index": "0"},
+        {"index": 2, "util": 150, "power": -3, "temp": "hot", "mem_used": None},
+        {"index": 2, "util": 50},  # duplicate: first one wins
+    ]
+    data = parse_data(
+        STATUS,
+        SLOTS,
+        {"live": {"state": "dreaming"}, "hardware": {"cpu": 101, "ram_used": -1, "gpus": cards}},
+    )
+    assert data.gpus == (GpuData(index=2),)
+    assert data.engine_state is None and data.cpu_usage is None and data.ram_used is None
+    assert parse_data(STATUS, SLOTS, {"hardware": {"gpus": {"0": GPU0}}}).gpus == ()
+    assert parse_data(STATUS, SLOTS, None).gpus == ()
+
+
+async def test_cards_added_when_reported_and_unavailable_when_gone(
+    hass: HomeAssistant, aioclient_mock, entry, freezer: FrozenDateTimeFactory
+) -> None:
+    mock_server(aioclient_mock, metrics={**METRICS, "hardware": {"gpus": [GPU0]}})
+    await _setup(hass, entry)
+    assert hass.states.get("sensor.strata_10_0_0_5_gpu_0_power").state == "55.9"
+    assert hass.states.get("sensor.strata_10_0_0_5_gpu_1_power") is None
+
+    async def poll(metrics) -> None:
+        aioclient_mock.clear_requests()
+        mock_server(aioclient_mock, metrics=metrics)
+        freezer.tick(timedelta(seconds=20))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+
+    await poll({**METRICS, "hardware": {"gpus": [GPU1]}})
+    assert hass.states.get("sensor.strata_10_0_0_5_gpu_1_power").state == "57.4"
+    assert hass.states.get("sensor.strata_10_0_0_5_gpu_0_power").state == STATE_UNAVAILABLE
+
+    await poll(METRICS)  # both again: nothing added twice
+    assert hass.states.get("sensor.strata_10_0_0_5_gpu_0_power").state == "55.9"
+    assert len(hass.states.async_entity_ids("sensor")) == len(
+        set(hass.states.async_entity_ids("sensor"))
+    )
