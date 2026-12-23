@@ -107,7 +107,11 @@
           "generating": "Generating",
           "loading": "Loading",
           "asleep": "Asleep",
-          "unloaded": "Unloaded"
+          "unloaded": "Unloaded",
+          "generating_image": "Generating image",
+          "generating_video": "Generating video",
+          "image_model_loaded": "Image model loaded",
+          "video_model_loaded": "Video model loaded"
         }
       },
       "cpu_usage": {

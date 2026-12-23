@@ -35,15 +35,16 @@ unavailable, and nothing is logged on each poll.
 
 One device per server.
 
-Binary sensors: **Server reachable** (connectivity, diagnostic), **Model loaded**, **Busy**
-(a request is being processed).
+Binary sensors: **Server reachable** (connectivity, diagnostic), **Model loaded** (chat, image
+or video), **Busy** (a request or an image job is being processed).
 
 Sensors: **Model**, **Context size**\*, **KV cache type**\*, **Engine version**\*,
 **Started**\*, **Prompt tokens in slot**, **Queued requests**, **Requests served**\*,
 **Generation speed** (tok/s, last request), **Prompt processing speed** (tok/s, last request),
 **Prompt cache hit ratio** (last request), **Draft acceptance**\* (speculative decoding, last
 request), **GPU temperature**\*, **GPU utilization**\*, **GPU memory used**\* (first card),
-**Engine state** (idle, reading, generating, loading, asleep, unloaded), **Server CPU
+**Engine state** (idle, reading, generating, loading, asleep, unloaded; on Lapilli also
+generating image, generating video, image model loaded, video model loaded), **Server CPU
 usage**\*, **Server RAM used**\*, **Server RAM total**\*†.
 
 Per card, when the server reports `hardware.gpus` in `/metrics` (Lapilli and Basalt do):
@@ -52,6 +53,9 @@ Per card, when the server reports `hardware.gpus` in `/metrics` (Lapilli and Bas
 and show as unavailable while it no longer does.
 
 \* diagnostic entity category. † disabled by default.
+
+While Lapilli makes an image or a video, **Model** shows the image model. Between jobs the server
+says only that an image or video model is loaded, not which, so **Model** is unknown.
 
 Data comes from `/v1/status`, `/slots` and `/metrics`. Fields the server does not report
 show as unknown.
