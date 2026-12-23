@@ -26,7 +26,14 @@ _LOGGER = logging.getLogger(__name__)
 
 type StrataConfigEntry = ConfigEntry[StrataCoordinator]
 
-ENGINE_STATES = ("idle", "reading", "generating", "loading", "asleep", "unloaded")
+CHAT_STATES = ("idle", "reading", "generating", "loading", "asleep", "unloaded")
+IMAGE_STATES = (
+    "generating_image",
+    "generating_video",
+    "image_model_loaded",
+    "video_model_loaded",
+)
+ENGINE_STATES = CHAT_STATES + IMAGE_STATES
 MAX_GPUS = 64  # more is a malformed payload
 
 
@@ -169,6 +176,26 @@ def _parse_gpus(metrics: Any) -> tuple[GpuData, ...]:
     return tuple(gpus.values())
 
 
+def _apply_images(data: StrataData, images: Any) -> None:
+    """Add what Lapilli's image server does: it takes the cards from the chat model."""
+    data.queued = _total((data.queued, _dig(images, "queued")))
+    job = _dig(images, "job")
+    job = job if isinstance(job, dict) else None
+    if job:
+        data.busy = True
+    if data.engine_state in ("reading", "generating", "loading"):
+        return  # the chat model still has the cards; an image job can only be waiting
+    if job and job.get("state") != "generating":
+        data.engine_state = "loading"
+    elif job:
+        data.engine_state = "generating_video" if job.get("kind") == "video" else "generating_image"
+        data.loaded = True
+        data.model = _text(job.get("model"))
+    elif (kind := _dig(images, "loaded")) in ("image", "video"):
+        data.engine_state = f"{kind}_model_loaded"  # the server does not say which model
+        data.loaded = True
+
+
 def parse_data(status: dict[str, Any], slots: Any, metrics: Any) -> StrataData:
     """Build a StrataData from the raw endpoint payloads.
 
@@ -198,7 +225,7 @@ def parse_data(status: dict[str, Any], slots: Any, metrics: Any) -> StrataData:
     loaded = status.get("loaded")
     loaded = loaded if isinstance(loaded, bool) else None
 
-    return StrataData(
+    data = StrataData(
         reachable=True,
         loaded=loaded,
         busy=busy,
@@ -217,12 +244,14 @@ def parse_data(status: dict[str, Any], slots: Any, metrics: Any) -> StrataData:
         gpu_temperature=_num(_dig(status, "machine", "gpu", "temp_c")),
         gpu_utilization=_count(_dig(status, "machine", "gpu", "util_pct")),
         gpu_memory_used=_count(_dig(status, "machine", "gpu", "used_mib")),
-        engine_state=state if (state := _dig(metrics, "live", "state")) in ENGINE_STATES else None,
+        engine_state=state if (state := _dig(metrics, "live", "state")) in CHAT_STATES else None,
         cpu_usage=_percent(_dig(metrics, "hardware", "cpu")),
         ram_used=_count(_dig(metrics, "hardware", "ram_used")),
         ram_total=_count(_dig(metrics, "hardware", "ram_total")),
         gpus=_parse_gpus(metrics),
     )
+    _apply_images(data, _dig(metrics, "images"))
+    return data
 
 
 class StrataCoordinator(DataUpdateCoordinator[StrataData]):

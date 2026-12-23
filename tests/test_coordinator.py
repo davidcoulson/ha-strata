@@ -6,6 +6,7 @@ import logging
 from datetime import timedelta
 
 import aiohttp
+import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
@@ -385,3 +386,88 @@ async def test_cards_added_when_reported_and_unavailable_when_gone(
     assert len(hass.states.async_entity_ids("sensor")) == len(
         set(hass.states.async_entity_ids("sensor"))
     )
+
+
+IMAGE_JOB = {"id": "img-1", "state": "generating", "model": "edit-2511", "kind": "image"}
+
+
+def _image_mode(images, live="unloaded"):
+    """Parse a Lapilli server whose chat model made room for the image server."""
+    status = {**STATUS, "loaded": False}
+    metrics = {**METRICS, "live": {"state": live, "queued": 0}, "images": images}
+    return parse_data(status, [], metrics)
+
+
+@pytest.mark.parametrize(
+    ("images", "state", "busy", "model", "queued"),
+    [
+        (
+            {"server": "ready", "job": IMAGE_JOB, "queued": 2, "loaded": "image"},
+            "generating_image",
+            True,
+            "edit-2511",
+            2,
+        ),
+        (
+            {"server": "ready", "job": {**IMAGE_JOB, "kind": "video"}, "queued": 0},
+            "generating_video",
+            True,
+            "edit-2511",
+            0,
+        ),
+        (
+            {"server": "ready", "job": None, "queued": 0, "loaded": "image"},
+            "image_model_loaded",
+            False,
+            None,
+            0,
+        ),
+        (
+            {"server": "ready", "job": None, "queued": 0, "loaded": "video"},
+            "video_model_loaded",
+            False,
+            None,
+            0,
+        ),
+    ],
+)
+def test_parse_image_mode(images, state, busy, model, queued) -> None:
+    """The image server holding the cards is not an unloaded, idle server."""
+    data = _image_mode(images)
+    assert (data.engine_state, data.busy, data.model, data.queued) == (state, busy, model, queued)
+    assert data.loaded is True
+
+
+def test_parse_image_job_starting() -> None:
+    """The cards are being switched over: loading, and busy, but nothing is loaded yet."""
+    data = _image_mode({"server": "starting", "job": {**IMAGE_JOB, "state": "starting"}})
+    assert (data.engine_state, data.busy, data.loaded) == ("loading", True, False)
+
+
+def test_parse_image_job_waits_for_chat() -> None:
+    """A chat answer in progress keeps its own state and model."""
+    metrics = {
+        **METRICS,
+        "live": {"state": "generating", "queued": 1},
+        "images": {"server": "stopped", "job": {**IMAGE_JOB, "state": "waiting"}, "queued": 1},
+    }
+    data = parse_data(STATUS, SLOTS, metrics)
+    assert (data.engine_state, data.model, data.loaded) == ("generating", "qwen-test", True)
+    assert (data.busy, data.queued) == (True, 2)
+
+
+@pytest.mark.parametrize(
+    "images",
+    [
+        None,
+        "ready",
+        [],
+        {"server": "stopped", "job": None, "queued": 0, "loaded": None},
+        {"server": "ready", "job": "x", "queued": -1, "loaded": ["image"]},
+    ],
+)
+def test_parse_without_image_activity(images) -> None:
+    """No image server, or a malformed answer, changes nothing."""
+    data = _image_mode(images)
+    assert (data.engine_state, data.busy, data.loaded) == ("unloaded", False, False)
+    assert (data.model, data.queued) == (None, 0)
