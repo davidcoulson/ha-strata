@@ -660,3 +660,35 @@ async def test_a_reload_with_no_entries_to_set_up_still_succeeds(hass, loaded_en
     await hass.async_block_till_done()
     await _call(hass)
     assert loaded_entry.state is ConfigEntryState.NOT_LOADED
+
+
+async def test_a_reload_replaces_the_integration_record(hass, loaded_entry, keep_code):
+    from homeassistant.loader import DATA_INTEGRATIONS
+
+    old = hass.data[DATA_INTEGRATIONS][DOMAIN]
+    await _call(hass)
+    new = hass.data[DATA_INTEGRATIONS][DOMAIN]
+    assert new is not old  # a new platform file is listed only by a fresh record
+
+
+async def test_a_rollback_restores_the_integration_record(hass, loaded_entry, keep_code):
+    from homeassistant.loader import DATA_INTEGRATIONS
+
+    old = hass.data[DATA_INTEGRATIONS][DOMAIN]
+    with (
+        patch.object(sys.modules[PKG], "_import_code", _fail_import_after_flow),
+        pytest.raises(HomeAssistantError),
+    ):
+        await _call(hass)
+    assert hass.data[DATA_INTEGRATIONS][DOMAIN] is old
+
+
+async def test_a_domain_missing_from_the_rescan_keeps_the_old_code(hass, loaded_entry, keep_code):
+    old = sys.modules[PKG]
+    with (
+        patch("custom_components.strata.async_get_custom_components", return_value={}),
+        pytest.raises(HomeAssistantError, match="does not accept"),
+    ):
+        await _call(hass)
+    assert sys.modules[PKG] is old
+    assert loaded_entry.state is ConfigEntryState.LOADED
