@@ -5,6 +5,7 @@ addopts = "--cov=custom_components.strata --cov-report=term-missing --cov-fail-u
 
 [tool.coverage.run]
 branch = true
+omit = ["custom_components/strata/hot_reload.py"]  # shared helper, tested in ha-hot-reload
 
 [tool.ruff]
 target-version = "py312"
